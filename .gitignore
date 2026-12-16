@@ -7,3 +7,10 @@ __pycache__/
 *.so
 *.log
 *.zip
+*.pkg
+*.gp4
+.gp4
+param.sfo
+*.prx
+*.sprx
+app/assets/

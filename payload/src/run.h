@@ -278,7 +278,8 @@ static struct Pad* pad_for(struct Pad* pads, u64 address, u32 id) {
             return &pads[i];
         }
 
-        if (!pads[i].connected && pads[i].device.handle < 0 && !free) free = &pads[i];
+        /* An unused slot is best; failing that, one whose pad has gone. */
+        if (!pads[i].connected && pads[i].device.handle < 0 && (!free || (free->address && !pads[i].address))) free = &pads[i];
     }
 
     if (!free || !id) return 0;
