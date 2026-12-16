@@ -17,6 +17,7 @@
 #define PAYLOAD "/app0/assets/payload.bin"
 #define LOADER_PORT 9090
 #define USERS 4
+#define START_LIMIT 12 /* Seconds. */
 
 /* ---- Files ---- */
 
@@ -99,11 +100,30 @@ static void save_allow(Ui* ui) {
     if (ui->status.running) write_file(ANYZBT_RELOAD, "");
 }
 
+/* ---- Sandbox ---- */
+
+/* Apps see a private file system. GoldHEN's command 2 gives this one the real /data, which it shares
+ * with the payload. /app0 cannot be reached afterwards. Returns 0 if /data/anyzbt can be written. */
+static int leave_sandbox(void) {
+    static uint64_t backup[16]; /* GoldHEN saves the old identity here; it uses 72 bytes. */
+    long rc = 500;
+
+    __asm__ volatile("syscall; jnc 1f; neg %%rax; 1:" : "+a"(rc) : "D"(2L), "S"(backup) : "rcx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory");
+    mkdir(ANYZBT_DIR, 0777);
+    char text[96];
+
+    snprintf(text, sizeof(text), "version=" APP_VERSION "\nsandbox=%ld\n", rc);
+
+    return rc ? -1 : write_file(ANYZBT_DIR "/app.txt", text);
+}
+
 /* ---- Payload ---- */
 
+static char payload[1024 * 1024];
+static int payload_size;
+
 static void start_payload(Ui* ui) {
-    static char payload[1024 * 1024];
-    int size = read_file(PAYLOAD, payload, sizeof(payload));
+    int size = payload_size;
 
     if (size <= 0) {
         ui_message(ui, 1, "The payload is missing from this app. Install the app again.");
@@ -241,14 +261,17 @@ int main(void) {
     OpenPad pads[USERS];
     uint32_t held = 0xffffffffu; /* Ignores whatever was pressed to launch the app. */
 
-    mkdir(ANYZBT_DIR, 0777);
+    payload_size = read_file(PAYLOAD, payload, sizeof(payload));
     sceUserServiceInitialize(0);
     scePadInit();
     sceNetInit();
     for (int i = 0; i < USERS; ++i) pads[i] = (OpenPad){-1, -1};
+    int rc = screen_open(&screen);
+    int no_files = leave_sandbox();
+    long started = 0;
+
     load_allow(&ui);
     refresh_status(&ui.status);
-    int rc = screen_open(&screen);
 
     sceSystemServiceHideSplashScreen();
 
@@ -266,6 +289,14 @@ int main(void) {
             refresh_status(&ui.status);
             if (!was && ui.status.running) ui_message(&ui, 0, "AnyzBluetooth started.");
             if (was && !ui.status.running) ui_message(&ui, 0, "AnyzBluetooth stopped.");
+            if (ui.status.running) started = 0;
+
+            if (started && wall_seconds() - started > START_LIMIT) {
+                started = 0;
+                ui_message(&ui, 1, "It did not start. Fully restart the PS4, turn GoldHEN back on, and try again.");
+            }
+
+            if (no_files) ui_message(&ui, 1, "GoldHEN did not give this app access to /data, so it cannot work. Is GoldHEN on?");
         }
 
         read_pads(pads, &ui.pad);
@@ -274,7 +305,11 @@ int main(void) {
         held = ui.pad.buttons;
         Action action = ui_input(&ui, pressed);
 
-        if (action == ACTION_START) start_payload(&ui);
+        if (action == ACTION_START && !no_files) {
+            start_payload(&ui);
+            started = ui.message_is_error ? 0 : wall_seconds();
+        }
+
         if (action == ACTION_STOP) ui_message(&ui, write_file(ANYZBT_STOP, "") != 0, "Stopping...");
         if (action == ACTION_SAVE) save_allow(&ui);
 

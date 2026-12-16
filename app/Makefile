@@ -1,6 +1,6 @@
 # Needs OO_PS4_TOOLCHAIN (OpenOrbis), clang, and lld as LD.
 TITLE      := AnyzBluetooth
-VERSION    := 1.01
+VERSION    := 1.02
 TITLE_ID   := ANBT00001
 CONTENT_ID := IV0000-ANBT00001_00-ANYZBLUETOOTH000
 TOOLCHAIN  := $(OO_PS4_TOOLCHAIN)
@@ -10,7 +10,7 @@ LD         := ld.lld
 CC         := clang
 BUILD      := .build
 LIBS       := -lc -lkernel -lSceVideoOut -lScePad -lSceUserService -lSceSystemService -lSceNet
-CFLAGS     := --target=x86_64-pc-freebsd12-elf -std=gnu11 -O2 -Wall -Wextra -Wno-unused-const-variable -fPIC -funwind-tables \
+CFLAGS     := -DAPP_VERSION='"$(VERSION)"' --target=x86_64-pc-freebsd12-elf -std=gnu11 -O2 -Wall -Wextra -Wno-unused-const-variable -fPIC -funwind-tables \
               -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include
 PACKED     := eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png sce_module/libc.prx \
               sce_module/libSceFios2.prx assets/payload.bin
@@ -50,7 +50,7 @@ sce_sys/param.sfo: Makefile
 	$(SFO) TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)'
 	$(SFO) VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
 
-$(BUILD)/%.o: src/%.c $(wildcard src/*.h) ../payload/src/anyzbt.h
+$(BUILD)/%.o: src/%.c $(wildcard src/*.h) ../payload/src/anyzbt.h Makefile
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
