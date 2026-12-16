@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../src/ui.h"
+#include "../../payload/src/ids.c"
 
 static void shot(const Ui* ui, const char* dir, const char* name) {
     static uint32_t pixels[SCREEN_W * SCREEN_H];
@@ -55,16 +56,30 @@ int main(int argc, char** argv) {
     shot(&ui, argv[1], "allowed_edit");
     assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE && ui.allow[1] == 0x045e000f && !ui.editing);
     ui.row = 0;
-    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.message_is_error); /* full */
+    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.message_is_error); /* does not fit */
     ui.allow_count = 1;
     ui.allow[0] = 0x045e000f;
     assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.message_is_error); /* same maker */
+    ui.allow[0] = 0x045e02fd;
+    ui.row = 2;
+    assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE);
+    ui.row = 3;
+    assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE && ui.allow_count == 3); /* Xbox and both Joy-Cons */
+    ui.row = 4;
+    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.allow_count == 3);
     shot(&ui, argv[1], "allowed");
     ui_input(&ui, KEY_R1);
     ui.pad = (PadState){KEY_CROSS | KEY_UP, 200, 60, 128, 128, 140, 255, 1};
     shot(&ui, argv[1], "test");
     ui_input(&ui, KEY_R1);
     assert(ui.tab == TAB_HOME);
+    ui_input(&ui, KEY_DOWN);
+    assert(ui_input(&ui, KEY_CROSS) == ACTION_RECORD);
+    status_parse("state=running\npad=045e:02fd 1 00000000 5993 0\npad=057e:2006 1 00000000 80 0 joined\npad=057e:2007 1 00000000 75 0 joined\nrecording=142\n", &ui.status);
+    assert(ui.status.recording && ui.status.recorded == 142 && ui.status.controllers[2].joined);
+    shot(&ui, argv[1], "recording");
+    ui.status.running = 0;
+    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.message_is_error);
     status_parse("", &ui.status);
     status_parse("state\n=\npad=\ndevice=zz\nallow=1\n", &ui.status);
     assert(!ui.status.running && !ui.status.device_count && !ui.status.controller_count);

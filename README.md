@@ -12,7 +12,8 @@ they grew from works with an Xbox One S controller on firmware 10.01.
 
 ## Install and use
 
-1. Install `AnyzBluetooth.pkg` with GoldHEN's Package Installer.
+1. Install `AnyzBluetooth.pkg` with GoldHEN's Package Installer. Or copy it to `/data/pkg` and send
+   `payload/AnyzBluetooth-install.bin` to BinLoader.
 2. After each jailbreak, turn on BinLoader Server in GoldHEN, open AnyzBluetooth and press Start.
 3. Under Allowed, choose the controller. Pair it once in Settings > Devices > Bluetooth Devices.
 4. Press its home button and pick the user who starts the game. Games ignore other users' controllers.
@@ -25,15 +26,26 @@ Closing the app leaves the payload running. A full restart of the PS4 removes it
 |---|---|---|
 | Xbox One S, controller firmware 9.03 | `045e:02fd` | Works |
 | Xbox One S, older firmware | `045e:02e0` | Not tested |
+| Joy-Con, left and right | `057e:2006`, `057e:2007` | Not tested |
 | Switch Pro | `057e:2009` | Not tested |
 | DualSense | `054c:0ce6` | Not tested |
 
 Any other ID can be entered. Allowing an ID lets the device connect; its buttons only work if it sends
-data in one of the layouts above. The Test tab shows data that could not be read.
+data in one of the layouts above. 
+
+Both Joy-Cons together act as one controller. One alone is held sideways.
+
+### Adding a controller that does not work
+
+Allow its ID, pair it, then press **Record controller data** on Home. Press each button once in a known
+order, move each stick, and stop recording. `/data/anyzbt/recording.txt` then holds its ID and raw
+reports, which is what a new layout needs. New recordings are added to the end. The payload never
+writes Bluetooth addresses to it.
 
 ## Limits
 
-- Two IDs at once, from different makers. The PS4 has two built-in third-party entries
+- One ID plus one from another maker. The second may be two neighbouring IDs, so an Xbox pad and both
+  Joy-Cons fit together. The PS4 has two built-in third-party entries
   (`044f:1000` and `06f8:e051-e052`), and the payload borrows them while it runs.
 - The device list works on firmware 10.01 only. On other firmware the payload checks what it is about
   to change and refuses to start if anything looks different.
@@ -44,7 +56,7 @@ This changes kernel memory while the console runs and could crash it. Use at you
 ## Files on the PS4
 
 `/data/anyzbt/`: `allow.txt` (one `vvvv:pppp` per line), `status.txt`, `log.txt`. Creating `stop` there
-stops the payload; creating `reload` makes it read `allow.txt` again.
+stops the payload; `record` records while it exists; creating `reload` makes it read `allow.txt` again.
 
 ## Build
 

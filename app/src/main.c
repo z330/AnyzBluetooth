@@ -79,6 +79,9 @@ static void load_allow(Ui* ui) {
         if (sscanf(line, "%4x:%4x", &vendor, &product) == 2) ui->allow[ui->allow_count++] = vendor << 16 | product;
     }
 
+    IdPlan plan;
+
+    if (plan_ids(ui->allow, ui->allow_count, &plan)) ui->allow_count = 0;
     if (!ui->allow_count) ui->allow[ui->allow_count++] = ANYZBT_DEFAULT_ID;
 }
 
@@ -274,6 +277,15 @@ int main(void) {
         if (action == ACTION_START) start_payload(&ui);
         if (action == ACTION_STOP) ui_message(&ui, write_file(ANYZBT_STOP, "") != 0, "Stopping...");
         if (action == ACTION_SAVE) save_allow(&ui);
+
+        if (action == ACTION_RECORD) {
+            if (ui.status.recording) {
+                unlink(ANYZBT_RECORD);
+                ui_message(&ui, 0, "Saved in /data/anyzbt/recording.txt. Copy it off the PS4 by FTP.");
+            } else
+                ui_message(&ui, write_file(ANYZBT_RECORD, "") != 0,
+                           "Press each button once, in order, then move each stick. Then stop recording.");
+        }
 
         if (tick < 2 || memcmp(&ui, &shown, sizeof(ui))) {
             ui_draw(&ui, pixels);

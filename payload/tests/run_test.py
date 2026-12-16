@@ -42,12 +42,42 @@ int main(void) {
     struct Pad* b = pad_for(pads, 0xbb, 0x057e2009);
     assert(a && b && a != b && pad_for(pads, 0xaa, 0) == a);
     pad_report(0, a, report, 17, 1000);
+    pad_samples(pads);
     assert(a->connected && a->sample.buttons == 0x4000 && !b->connected && !b->sample.buttons);
     u64 in = 0, bad = 0;
     virtual_update(0, &a->device, &a->sample, 1000, 0, &in, &bad, 1);
     assert(starts == 1 && a->device.handle == 0x11030d);
     pad_report(0, b, report, 17, 1000);                    /* wrong layout for this pad */
     assert(b->rejected == 1 && b->unknown_length == 17 && !b->connected);
+
+    /* Two Joy-Cons act as one pad, shown by the left one; alone, each is its own. */
+    struct Pad* l = pad_for(pads, 0xc1, JOYCON_L);
+    struct Pad* r = pad_for(pads, 0xc2, JOYCON_R);
+    u8 full[12] = {0x30, 0, 0x8e, 0, 0, 2, 0, 8, 0x80, 0, 8, 0x80};
+    pad_report(0, l, full, 12, 2000);
+    pair_joycons(pads);
+    assert(l->memory.alone && shows_own_pad(l) && !shows_own_pad(r));
+    full[3] = 4; full[5] = 0;
+    pad_report(0, r, full, 12, 2000);
+    pair_joycons(pads);
+    full[3] = 0; full[5] = 2;
+    pad_report(0, l, full, 12, 2001);
+    full[3] = 4; full[5] = 0;
+    pad_report(0, r, full, 12, 2001);
+    pad_samples(pads);
+    assert(shows_own_pad(l) && !shows_own_pad(r) && l->sample.buttons == (0x10 | 0x4000));
+    r->connected = 0;
+    pair_joycons(pads);
+    assert(shows_own_pad(l) && !l->partner && l->memory.alone);
+
+    static struct Recording rec;
+    rec.file = 5;
+    recording_add(&rec, 0, 0x045e02fd, report, 17);
+    recording_add(&rec, 0, 0x045e02fd, report, 17);
+    recording_add(&rec, 1, 0x057e2006, full, 12);
+    assert(rec.reports == 2);
+    rec.text.data[rec.text.length] = 0;
+    assert(strstr(rec.text.data, " 045e:02fd 0 0100800080") && strstr(rec.text.data, " 057e:2006 1 30008e04"));
 
     struct Seen seen[MAX_SEEN];
     memset(seen, 0, sizeof(seen));
@@ -67,5 +97,5 @@ int main(void) {
     for (u32 i = 0; i < MAX_SEEN + 4; ++i) { links = (struct LinkRequest){1, {{0x1000 + i, 0, 0xabcd1234, 2}}}; note_links(seen, &links, 9000000 + i, 0); }
     describe(&text, "running", 0x10010001, ids, 2, pads, seen, 9999999);
     assert(text.length < sizeof(text.data));
-}''', 'decode.c', 'xbox.c', 'dualsense.c')
+}''', 'decode.c', 'ids.c', 'xbox.c', 'dualsense.c')
 print('Pad handling, device list and status file passed')

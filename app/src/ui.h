@@ -1,12 +1,13 @@
 #ifndef UI_H
 #define UI_H
 #include <stdint.h>
+#include "../../payload/src/ids.h"
 
 #define SCREEN_W 1920
 #define SCREEN_H 1080
-#define MAX_ALLOW 2
+#define MAX_ALLOW MAX_IDS
 #define MAX_DEVICES 16
-#define MAX_CONTROLLERS 2
+#define MAX_CONTROLLERS 4
 
 enum { KEY_L3 = 0x2, KEY_R3 = 0x4, KEY_OPTIONS = 0x8, KEY_UP = 0x10, KEY_RIGHT = 0x20, KEY_DOWN = 0x40, KEY_LEFT = 0x80,
        KEY_L2 = 0x100, KEY_R2 = 0x200, KEY_L1 = 0x400, KEY_R1 = 0x800, KEY_TRIANGLE = 0x1000, KEY_CIRCLE = 0x2000,
@@ -21,7 +22,7 @@ typedef struct {
 
 typedef struct {
     uint32_t id;
-    int connected;
+    int connected, joined; /* joined: one half of a pair of Joy-Cons. */
     uint32_t buttons;
     unsigned reports, rejected;
     char unknown[81]; /* Last report the payload could not read, in hex. */
@@ -29,7 +30,8 @@ typedef struct {
 
 /* What the payload last wrote to its status file. */
 typedef struct {
-    int running, failed;
+    int running, failed, recording;
+    unsigned recorded;
     uint32_t firmware;
     uint32_t allow[MAX_ALLOW];
     unsigned allow_count;
@@ -47,7 +49,7 @@ typedef struct {
 } PadState;
 
 typedef enum { TAB_HOME, TAB_DEVICES, TAB_ALLOW, TAB_TEST, TAB_COUNT } Tab;
-typedef enum { ACTION_NONE, ACTION_START, ACTION_STOP, ACTION_SAVE } Action;
+typedef enum { ACTION_NONE, ACTION_START, ACTION_STOP, ACTION_SAVE, ACTION_RECORD } Action;
 
 typedef struct {
     Tab tab;

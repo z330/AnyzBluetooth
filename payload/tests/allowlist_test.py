@@ -15,9 +15,9 @@ int main(void) {
         put(m, sites[i][2], 0x6f8); memcpy(m + sites[i][3], &(u32){0x1faf}, 4);
     }
     struct Edit edits[MAX_EDITS];
-    u32 ids[2] = {0x045e02fd, 0x057e2009};
-    assert(plan_edits((u64)m, ids, 1, edits) == 12);
-    assert(plan_edits((u64)m, ids, 2, edits) == 24);
+    IdPlan one = {0x045e02fd, 0, 0}, plan = {0x045e02fd, 0x057e2006, 1}, pair = {0, 0x057e2006, 1};
+    assert(plan_edits((u64)m, &one, edits) == 12 && plan_edits((u64)m, &pair, edits) == 12);
+    assert(plan_edits((u64)m, &plan, edits) == 24);
     for (int i = 0; i < 24; ++i) {
         u32 now; memcpy(&now, m + edits[i].offset, 4);
         assert(now == edits[i].original);
@@ -26,9 +26,9 @@ int main(void) {
     for (int i = 0; i < 6; ++i) {
         u32 v[4]; for (int k = 0; k < 4; ++k) memcpy(&v[k], m + sites[i][k], 4);
         assert(v[0] == 0x45e && v[1] == 0x2fd && v[2] == 0x57e);
-        assert((u16)(0x2009 + v[3]) < 2 && (u16)(0x2008 + v[3]) >= 2);   /* what the kernel computes */
+        assert((u16)(0x2006 + v[3]) < 2 && (u16)(0x2007 + v[3]) < 2 && (u16)(0x2005 + v[3]) >= 2 && (u16)(0x2008 + v[3]) >= 2);   /* what the kernel computes */
     }
-    assert(plan_edits((u64)m, ids, 1, edits) < 0);   /* already changed: refuse */
+    assert(plan_edits((u64)m, &one, edits) < 0);   /* already changed: refuse */
     free(m);
 }''')
 print('Allowlist planning passed')

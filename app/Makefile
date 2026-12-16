@@ -1,6 +1,6 @@
 # Needs OO_PS4_TOOLCHAIN (OpenOrbis), clang, and lld as LD.
 TITLE      := AnyzBluetooth
-VERSION    := 1.00
+VERSION    := 1.01
 TITLE_ID   := ANBT00001
 CONTENT_ID := IV0000-ANBT00001_00-ANYZBLUETOOTH000
 TOOLCHAIN  := $(OO_PS4_TOOLCHAIN)
@@ -54,7 +54,11 @@ $(BUILD)/%.o: src/%.c $(wildcard src/*.h) ../payload/src/anyzbt.h
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-eboot.bin: $(BUILD)/main.o $(BUILD)/ui.o
+$(BUILD)/ids.o: ../payload/src/ids.c ../payload/src/ids.h
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+eboot.bin: $(BUILD)/main.o $(BUILD)/ui.o $(BUILD)/ids.o
 	$(LD) $^ -o $(BUILD)/app.elf -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 	$(BIN)/create-fself -in=$(BUILD)/app.elf -out=$(BUILD)/app.oelf --eboot $@ --paid 0x3800000000000011
 

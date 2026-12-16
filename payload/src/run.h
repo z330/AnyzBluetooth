@@ -2,14 +2,13 @@
 
 #define MAX_LINKS 15
 #define MAX_SEEN 16
-#define MAX_PADS 2
+#define MAX_PADS 4
 
 /* ---- Kernel side ---- */
 
 struct EditRequest {
     u32 count, restore, applied;
-    u32 ids[2];
-    u32 id_count;
+    IdPlan plan;
     int detail;
     struct Edit edits[MAX_EDITS];
 };
@@ -37,7 +36,7 @@ static int edit_allowlist(void* thread, struct EditArgs* args) {
     if (!base || !r) return 22;
 
     if (!r->restore) {
-        r->detail = plan_edits(base, r->ids, r->id_count, r->edits);
+        r->detail = plan_edits(base, &r->plan, r->edits);
         if (r->detail <= 0) return 45;
         r->count = (u32)r->detail;
     } else if (!r->applied)
@@ -172,6 +171,10 @@ struct Pad {
     u8 large, small;
     u8 unknown[80];
     u32 unknown_length;
+    PadMemory memory;
+    u64 last_command;
+    u8 commands;
+    struct Pad* partner; /* The other Joy-Con, when both act as one controller. */
 };
 
 static void write_status(const struct Text* text) {
@@ -209,6 +212,7 @@ static void describe(struct Text* out, const char* state, u32 firmware, const u3
         put_number(out, pads[i].reports);
         put(out, " ");
         put_number(out, pads[i].rejected);
+        put(out, pads[i].partner ? " joined" : "");
         if (!pads[i].unknown_length) continue;
         put(out, "\nunknown=");
         put_id(out, pads[i].id);
@@ -266,6 +270,8 @@ static void pad_neutral(struct Pad* pad) {
     pad->state = (DualSenseState){.left_x = 128, .left_y = 128, .right_x = 128, .right_y = 128};
     sample_neutral(&pad->sample);
     pad->large = pad->small = 0;
+    memset(&pad->memory, 0, sizeof(pad->memory));
+    pad->commands = 0;
 }
 
 static struct Pad* pad_for(struct Pad* pads, u64 address, u32 id) {
@@ -298,7 +304,8 @@ static struct Pad* pad_for(struct Pad* pads, u64 address, u32 id) {
 }
 
 static void pad_report(long log, struct Pad* pad, const u8* report, u32 length, u64 time) {
-    if (decode_report(pad->id, report, length, &pad->state)) {
+    /* Answers to commands repeat the buttons, so they decode like any other report. */
+    if (decode_report(pad->id, report, length, &pad->memory, &pad->state)) {
         ++pad->rejected;
         pad->unknown_length = length < sizeof(pad->unknown) ? length : sizeof(pad->unknown);
         for (u32 i = 0; i < pad->unknown_length; ++i) pad->unknown[i] = report[i];
@@ -314,14 +321,79 @@ static void pad_report(long log, struct Pad* pad, const u8* report, u32 length, 
         record(log, "pad_connected", (long)pad->id);
         notify("Controller connected!\nPress its home button and pick your user.");
     }
+}
 
-    pad->sample.buttons = pad->state.buttons;
-    pad->sample.lx = pad->state.left_x;
-    pad->sample.ly = pad->state.left_y;
-    pad->sample.rx = pad->state.right_x;
-    pad->sample.ry = pad->state.right_y;
-    pad->sample.l2 = pad->state.l2;
-    pad->sample.r2 = pad->state.r2;
+static void fill_sample(PadSample* sample, const DualSenseState* state) {
+    sample->buttons = state->buttons;
+    sample->lx = state->left_x;
+    sample->ly = state->left_y;
+    sample->rx = state->right_x;
+    sample->ry = state->right_y;
+    sample->l2 = state->l2;
+    sample->r2 = state->r2;
+}
+
+/* Two Joy-Cons make one controller, shown through the left one. One alone is held sideways. */
+static void pair_joycons(struct Pad* pads) {
+    struct Pad *left = 0, *right = 0;
+
+    for (u32 i = 0; i < MAX_PADS; ++i) {
+        pads[i].partner = 0;
+        if (pads[i].connected && pads[i].id == JOYCON_L && !left) left = &pads[i];
+        if (pads[i].connected && pads[i].id == JOYCON_R && !right) right = &pads[i];
+        pads[i].memory.alone = 1;
+    }
+
+    if (left && right) {
+        left->partner = right;
+        right->partner = left;
+        left->memory.alone = right->memory.alone = 0;
+    }
+}
+
+static void pad_samples(struct Pad* pads) {
+    for (u32 i = 0; i < MAX_PADS; ++i) {
+        DualSenseState joined;
+
+        struct Pad* pad = &pads[i];
+        if (pad->partner && pad->id == JOYCON_L) {
+            join_joycons(&pad->state, &pad->partner->state, &joined);
+            fill_sample(&pad->sample, &joined);
+        } else
+            fill_sample(&pad->sample, &pad->state);
+    }
+}
+
+static int shows_own_pad(const struct Pad* pad) {
+    return pad->connected && !(pad->partner && pad->id == JOYCON_R);
+}
+
+static long send_report(long fd, u64 address, const u8* data, u32 size) {
+    struct {
+        u64 address;
+        const void* buffer;
+        u64 size;
+        u64 report_id;
+    } request = {address, data, size, data[0]};
+
+    return call3(54, fd, 0x80206232UL, (long)&request);
+}
+
+/* Nintendo pads start in a mode without analogue sticks, flashing their lights, until told otherwise. */
+static void wake_nintendo(long log, long fd, struct Pad* pad, u64 time) {
+    if (pad->id >> 16 != 0x057e || !pad->connected || pad->commands >= 24 || time - pad->last_command < 250000) return;
+    int lights = pad->memory.full;
+
+    /* Keep asking for full reports until they arrive, then set the lights twice and stop. */
+    if (lights && pad->commands < 22) pad->commands = 22;
+    u8 command[NINTENDO_COMMAND_SIZE];
+
+    nintendo_command(command, pad->commands, lights ? 0x30 : 0x03, lights ? 0x01 : 0x30);
+    long rc = send_report(fd, pad->address, command, sizeof(command));
+
+    if (rc || !pad->commands || lights) record(log, lights ? "nintendo_lights" : "nintendo_full_mode", rc);
+    pad->last_command = time;
+    ++pad->commands;
 }
 
 static void pad_rumble(long log, long fd, struct Pad* pad, u64 time) {
@@ -346,19 +418,92 @@ static void pad_rumble(long log, long fd, struct Pad* pad, u64 time) {
     pad->last_output = time;
 }
 
+/* ---- Recording, for adding support for new pads ---- */
+
+struct Recording {
+    long file;
+    u64 written, reports;
+    struct Text text;
+    struct {
+        u32 length;
+        u8 data[80];
+    } last[MAX_PADS];
+};
+
+static u64 wall_milliseconds(void) {
+    struct {
+        long seconds, microseconds;
+    } time = {0, 0};
+
+    return call3(116, (long)&time, 0, 0) ? 0 : (u64)time.seconds * 1000 + (u64)time.microseconds / 1000;
+}
+
+static void recording_flush(struct Recording* r) {
+    if (r->file >= 0 && r->text.length) call3(4, r->file, (long)r->text.data, r->text.length);
+    r->written += r->text.length;
+    r->text.length = 0;
+}
+
+static void recording_start(struct Recording* r, u32 firmware, const struct Pad* pads) {
+    r->written = r->reports = 0;
+    memset(r->last, 0, sizeof(r->last));
+    r->text.length = 0;
+    r->file = call3(5, (long)ANYZBT_RECORDING, 0x209, 0666);
+    put(&r->text, "# AnyzBluetooth " ANYZBT_VERSION " recording, firmware ");
+    put_hex(&r->text, firmware, 8);
+    put(&r->text, "\n# milliseconds id link report\n");
+    for (u32 i = 0; i < MAX_PADS; ++i)
+        if (pads[i].address) {
+            put(&r->text, "# pad ");
+            put_id(&r->text, pads[i].id);
+            put(&r->text, "\n");
+        }
+    recording_flush(r);
+}
+
+static void recording_stop(struct Recording* r) {
+    recording_flush(r);
+    if (r->file >= 0) call3(6, r->file, 0, 0);
+    r->file = -1;
+}
+
+/* Writes a report unless the same pad just sent the same one. Device addresses are left out. */
+static void recording_add(struct Recording* r, u32 slot, u32 id, const u8* data, u32 length) {
+    if (r->file < 0 || r->written > 4 * 1024 * 1024) return;
+    int same = r->last[slot].length == length;
+
+    for (u32 i = 0; same && i < length; ++i) same = r->last[slot].data[i] == data[i];
+    if (same) return;
+    r->last[slot].length = length;
+    for (u32 i = 0; i < length; ++i) r->last[slot].data[i] = data[i];
+    if (r->text.length + 2 * length + 64 > sizeof(r->text.data)) recording_flush(r);
+    put_number(&r->text, wall_milliseconds());
+    put(&r->text, " ");
+    put_id(&r->text, id);
+    put(&r->text, " ");
+    put_number(&r->text, slot);
+    put(&r->text, " ");
+    for (u32 i = 0; i < length; ++i) put_hex(&r->text, data[i], 2);
+    put(&r->text, "\n");
+    ++r->reports;
+}
+
 /* ---- Main loop ---- */
 
-static u32 load_ids(long log, u32* ids) {
+static u32 load_ids(long log, u32* ids, IdPlan* plan) {
     char text[512];
     long fd = call3(5, (long)ANYZBT_ALLOW, 0, 0);
     long length = fd >= 0 ? call3(3, fd, (long)text, sizeof(text)) : 0;
 
     if (fd >= 0) call3(6, fd, 0, 0);
-    u32 count = length > 0 ? parse_ids(text, (u64)length, ids, 2) : 0;
+    u32 count = length > 0 ? parse_ids(text, (u64)length, ids, MAX_IDS) : 0;
 
-    if (count && !check_ids(ids, count)) return count;
-    if (length > 0) record(log, "allow_file_not_usable", check_ids(ids, count));
+    int rc = plan_ids(ids, count, plan);
+
+    if (!rc) return count;
+    if (length > 0) record(log, "allow_file_not_usable", rc);
     ids[0] = ANYZBT_DEFAULT_ID;
+    plan_ids(ids, 1, plan);
 
     return 1;
 }
@@ -406,8 +551,12 @@ static int native_run(void) {
     memset(pads, 0, sizeof(pads));
     memset(seen, 0, sizeof(seen));
     for (u32 i = 0; i < MAX_PADS; ++i) pads[i].device.handle = -1;
-    edit.id_count = load_ids(log, edit.ids);
-    for (u32 i = 0; i < edit.id_count; ++i) record(log, "allow", edit.ids[i]);
+    u32 ids[MAX_IDS], id_count = load_ids(log, ids, &edit.plan);
+    struct Recording recording;
+
+    memset(&recording, 0, sizeof(recording));
+    recording.file = -1;
+    for (u32 i = 0; i < id_count; ++i) record(log, "allow", ids[i]);
     int result = 0, registered = 0;
     long queue = -1, fd = call3(5, (long)"/dev/bt", 2, 0);
 
@@ -442,10 +591,10 @@ static int native_run(void) {
         goto done;
     }
 
-    for (u32 i = 0; i < edit.id_count; ++i) {
+    for (u32 i = 0; i < id_count; ++i) {
         struct {
             u16 vendor, product;
-        } device = {(u16)(edit.ids[i] >> 16), (u16)edit.ids[i]};
+        } device = {(u16)(ids[i] >> 16), (u16)ids[i]};
 
         rc = call3(54, fd, 0x8004622bUL, (long)&device);
         record(log, "register", rc);
@@ -477,6 +626,10 @@ static int native_run(void) {
         if (time - last_check >= 500000) {
             last_check = time;
             if (exists(ANYZBT_STOP) || exists(ANYZBT_RELOAD)) break;
+            int wanted = exists(ANYZBT_RECORD);
+
+            if (wanted && recording.file < 0) recording_start(&recording, info.version, pads);
+            if (!wanted && recording.file >= 0) recording_stop(&recording);
         }
 
         if (can_list && time - last_links >= 20000) {
@@ -496,7 +649,12 @@ static int native_run(void) {
 
         if (time - last_status >= 1000000) {
             last_status = time;
-            describe(&text, "running", info.version, edit.ids, edit.id_count, pads, seen, time);
+            describe(&text, "running", info.version, ids, id_count, pads, seen, time);
+            if (recording.file >= 0) {
+                put(&text, "recording=");
+                put_number(&text, recording.reports);
+                put(&text, "\n");
+            }
             write_status(&text);
         }
 
@@ -511,6 +669,7 @@ static int native_run(void) {
             }
 
             pad_rumble(log, fd, pad, time);
+            wake_nintendo(log, fd, pad, time);
         }
 
         struct {
@@ -565,40 +724,45 @@ static int native_run(void) {
             } request = {address, report, sizeof(report), 0};
             long length = call3(54, fd, 0x80206233UL, (long)&request);
 
-            if (pad && length > 2 && length <= (long)sizeof(report) && report[0] + 2 == length)
+            if (pad && length > 2 && length <= (long)sizeof(report) && report[0] + 2 == length) {
+                recording_add(&recording, (u32)(pad - pads), pad->id, report + 2, (u32)length - 2);
                 pad_report(log, pad, report + 2, (u32)length - 2, now());
+            }
         }
 
         time = now();
+        pair_joycons(pads);
+        pad_samples(pads);
         for (u32 i = 0; i < MAX_PADS; ++i) {
             struct Pad* pad = &pads[i];
 
             if (!pad->address) continue;
             pad->sample.timestamp = time;
             ++pad->sample.count;
-            virtual_update(log, &pad->device, &pad->sample, time, sleep_us, &pad->inserted, &pad->failed, pad->connected);
+            virtual_update(log, &pad->device, &pad->sample, time, sleep_us, &pad->inserted, &pad->failed, shows_own_pad(pad));
         }
 
         if (ready && count <= 0) sleep_us(1000);
     }
 
 done:
+    recording_stop(&recording);
     for (u32 i = 0; i < MAX_PADS; ++i) {
         if (pads[i].connected && pads[i].id >> 16 == 0x045e) send_rumble(fd, pads[i].address, 0, 0);
         if (pads[i].device.handle >= 0) record(log, "remove_virtual_pad", pads[i].device.remove(pads[i].device.handle));
     }
 
-    for (u32 i = 0; i < edit.id_count; ++i) {
+    for (u32 i = 0; i < id_count; ++i) {
         struct {
             u16 vendor, product;
-        } device = {(u16)(edit.ids[i] >> 16), (u16)edit.ids[i]};
+        } device = {(u16)(ids[i] >> 16), (u16)ids[i]};
 
         if (registered & 1 << i) record(log, "unregister", call3(54, fd, 0x8004622cUL, (long)&device));
     }
 
     edit.restore = 1;
     if (edit.applied) record(log, "restore_allowlist", call3(11, (long)edit_allowlist, (long)&edit, 0));
-    describe(&text, result ? "failed" : "stopped", info.version, edit.ids, edit.id_count, 0, 0, 0);
+    describe(&text, result ? "failed" : "stopped", info.version, ids, id_count, 0, 0, 0);
     write_status(&text);
     if (queue >= 0) call3(6, queue, 0, 0);
     if (fd >= 0) call3(6, fd, 0, 0);

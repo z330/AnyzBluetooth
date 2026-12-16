@@ -1,5 +1,6 @@
 #ifndef ALLOWLIST_H
 #define ALLOWLIST_H
+#include "ids.h"
 /* Finds the built-in third-party controller checks in kernel text.
  * Each check accepts 044f:1000 (slot A) or 06f8:e051-e052 (slot B). */
 struct PatchRequest {
@@ -159,26 +160,30 @@ static int find_one(const u8* text, u32 start, u32 value, u32* offset) {
     return found == 1 ? 0 : -1;
 }
 
-/* Lists the numbers to change so the checks accept ids[0] and, if count is 2, ids[1].
- * An ID is vendor << 16 | product. Returns the number of edits, or a negative error. */
-static int plan_edits(u64 base, const u32* ids, u32 count, struct Edit* edits) {
+/* Lists the numbers to change so the checks accept the planned IDs.
+ * Returns the number of edits, or a negative error. */
+static int plan_edits(u64 base, const IdPlan* plan, struct Edit* edits) {
     struct PatchRequest request = {0};
     u32 offsets[12], pairs = 0, lock, unlock, n = 0;
     int rc = aob_find_allowlist_offsets(base, offsets, &pairs, &lock, &unlock, &request);
 
     if (rc) return -rc;
-    if (pairs != 6 || !count || count > 2) return -1;
+    if (pairs != 6 || (!plan->a && !plan->b)) return -1;
 
     for (u32 i = 0; i < pairs; ++i) {
-        edits[n++] = (struct Edit){offsets[2 * i], 0x044f, ids[0] >> 16};
-        edits[n++] = (struct Edit){offsets[2 * i + 1], 0x1000, ids[0] & 0xffff};
-        if (count < 2) continue;
+        if (plan->a) {
+            edits[n++] = (struct Edit){offsets[2 * i], 0x044f, plan->a >> 16};
+            edits[n++] = (struct Edit){offsets[2 * i + 1], 0x1000, plan->a & 0xffff};
+        }
+
+        if (!plan->b) continue;
         u32 vendor, range;
 
         if (find_one((const u8*)base, offsets[2 * i] + 4, 0x06f8, &vendor) ||
             find_one((const u8*)base, vendor + 4, 0x1faf, &range)) return -2;
-        edits[n++] = (struct Edit){vendor, 0x06f8, ids[1] >> 16};
-        edits[n++] = (struct Edit){range, 0x1faf, (0x10000 - (ids[1] & 0xffff)) & 0xffff};
+        edits[n++] = (struct Edit){vendor, 0x06f8, plan->b >> 16};
+        /* The kernel adds this and accepts results 0 and 1, so product and product + 1. */
+        edits[n++] = (struct Edit){range, 0x1faf, (0x10000 - (plan->b & 0xffff)) & 0xffff};
     }
 
     return (int)n;
