@@ -12,8 +12,7 @@ they grew from works with an Xbox One S controller on firmware 10.01.
 
 ## Install and use
 
-1. Install `AnyzBluetooth.pkg` with GoldHEN's Package Installer. Or copy it to `/data/pkg` and send
-   `payload/AnyzBluetooth-install.bin` to BinLoader.
+1. Install `AnyzBluetooth.pkg` with GoldHEN's Package Installer.
 2. After each jailbreak, turn on BinLoader Server in GoldHEN, open AnyzBluetooth and press Start.
 3. Under Allowed, choose the controller. Pair it once in Settings > Devices > Bluetooth Devices.
 4. Press its home button and pick the user who starts the game. Games ignore other users' controllers.
