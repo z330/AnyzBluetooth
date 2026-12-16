@@ -30,7 +30,7 @@ typedef struct {
 
 /* What the payload last wrote to its status file. */
 typedef struct {
-    int running, failed, recording;
+    int running, failed, recording, outdated; /* outdated: not the payload this app carries. */
     unsigned recorded;
     uint32_t firmware;
     uint32_t allow[MAX_ALLOW];

@@ -142,11 +142,26 @@ static int aob_find_allowlist_offsets(u64 base, u32 out_offsets[12], u32* out_co
 }
 
 
+/* One write of size 1, 4 or 8, so an instruction never changes in more steps than it must. */
 struct Edit {
-    u32 offset, original, replacement;
+    u32 offset, size;
+    u64 original, replacement;
 };
 
-#define MAX_EDITS 24
+#define MAX_EDITS 32
+
+static u64 peek(u64 at, u32 size) {
+    return size == 1 ? *(volatile u8*)at : size == 4 ? *(volatile u32*)at : *(volatile u64*)at;
+}
+
+static void poke(u64 at, u32 size, u64 value) {
+    if (size == 1)
+        *(volatile u8*)at = (u8)value;
+    else if (size == 4)
+        *(volatile u32*)at = (u32)value;
+    else
+        *(volatile u64*)at = value;
+}
 
 static int find_one(const u8* text, u32 start, u32 value, u32* offset) {
     unsigned found = 0;
@@ -160,7 +175,28 @@ static int find_one(const u8* text, u32 start, u32 value, u32* offset) {
     return found == 1 ? 0 : -1;
 }
 
-/* Lists the numbers to change so the checks accept the planned IDs.
+/* Turns "cmp $0x1000, reg" into a comparison of the product's upper byte. at is where 0x1000 is. */
+static int family_edit(u64 base, u32 at, u8 high, struct Edit* edit) {
+    const u8* imm = (const u8*)(base + at);
+
+    if (imm[-2] == 0x81 && imm[-1] == 0xf9) { /* cmp $high, %ch; three-byte nop */
+        *edit = (struct Edit){at - 2, 8, peek(base + at - 2, 8), 0};
+        edit->replacement = (edit->original & ~0xffffffffffffUL) | 0x001f0f00fd80UL | (u64)high << 16;
+    } else if (imm[-2] == 0x81 && imm[-1] == 0xfe) {
+        /* %esi has no name for its second byte, so "movzwl 0x2a(..), %esi" loads byte 0x2b instead. */
+        if (imm[-6] != 0x0f || imm[-5] != 0xb7 || (imm[-4] & 0xf8) != 0x70 || imm[-3] != 0x2a) return -1;
+        *edit = (struct Edit){at - 6, 8, peek(base + at - 6, 8), 0};
+        edit->replacement = (edit->original & 0x0000ffff00ff00ffUL) | 0x2b00b600UL | (u64)high << 48;
+    } else if (imm[-1] == 0x3d) { /* cmp $high, %ah; two-byte nop */
+        *edit = (struct Edit){at - 1, 8, peek(base + at - 1, 8), 0};
+        edit->replacement = (edit->original & ~0xffffffffffUL) | 0x906600fc80UL | (u64)high << 16;
+    } else
+        return -1;
+
+    return 0;
+}
+
+/* Lists the changes that make the checks accept the planned IDs.
  * Returns the number of edits, or a negative error. */
 static int plan_edits(u64 base, const IdPlan* plan, struct Edit* edits) {
     struct PatchRequest request = {0};
@@ -168,22 +204,35 @@ static int plan_edits(u64 base, const IdPlan* plan, struct Edit* edits) {
     int rc = aob_find_allowlist_offsets(base, offsets, &pairs, &lock, &unlock, &request);
 
     if (rc) return -rc;
-    if (pairs != 6 || (!plan->a && !plan->b)) return -1;
+    if (pairs != 6 || (!plan->a_vendor && !plan->b_vendor)) return -1;
 
     for (u32 i = 0; i < pairs; ++i) {
-        if (plan->a) {
-            edits[n++] = (struct Edit){offsets[2 * i], 0x044f, plan->a >> 16};
-            edits[n++] = (struct Edit){offsets[2 * i + 1], 0x1000, plan->a & 0xffff};
+        if (plan->a_vendor) {
+            edits[n++] = (struct Edit){offsets[2 * i], 4, 0x044f, plan->a_vendor};
+            if (!plan->a_family)
+                edits[n++] = (struct Edit){offsets[2 * i + 1], 4, 0x1000, plan->a_product};
+            else if (family_edit(base, offsets[2 * i + 1], (u8)(plan->a_product >> 8), &edits[n++]))
+                return -3;
         }
 
-        if (!plan->b) continue;
-        u32 vendor, range;
+        if (!plan->b_vendor) continue;
+        u32 vendor, range, limit = 0;
 
         if (find_one((const u8*)base, offsets[2 * i] + 4, 0x06f8, &vendor) ||
             find_one((const u8*)base, vendor + 4, 0x1faf, &range)) return -2;
-        edits[n++] = (struct Edit){vendor, 0x06f8, plan->b >> 16};
-        /* The kernel adds this and accepts results 0 and 1, so product and product + 1. */
-        edits[n++] = (struct Edit){range, 0x1faf, (0x10000 - (plan->b & 0xffff)) & 0xffff};
+
+        /* "cmp $2, %ax", %cx or %si */
+        for (u32 at = range + 4; at < range + 0x14 && !limit; ++at) {
+            const volatile u8* c = (const volatile u8*)(base + at);
+
+            if (c[0] == 0x66 && c[1] == 0x83 && (c[2] & 0xf8) == 0xf8 && c[3] == 2) limit = at + 3;
+        }
+
+        if (!limit) return -4;
+        edits[n++] = (struct Edit){vendor, 4, 0x06f8, plan->b_vendor};
+        /* The kernel adds this, then accepts results below the limit. */
+        edits[n++] = (struct Edit){range, 4, 0x1faf, (0x10000u - plan->b_first) & 0xffff};
+        if (plan->b_count > 2) edits[n++] = (struct Edit){limit, 1, 2, plan->b_count};
     }
 
     return (int)n;

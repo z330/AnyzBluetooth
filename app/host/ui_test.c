@@ -37,7 +37,6 @@ int main(int argc, char** argv) {
     assert(ui_input(&ui, KEY_CROSS) == ACTION_STOP);
 
     assert(ui_input(&ui, KEY_R1) == ACTION_NONE && ui.tab == TAB_DEVICES);
-    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.allow_count == 1 && ui.message_is_error); /* last one stays */
     ui_input(&ui, KEY_DOWN);
     assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE && ui.allow_count == 2 && ui.allow[1] == 0x057e2009);
     shot(&ui, argv[1], "devices");
@@ -47,7 +46,7 @@ int main(int argc, char** argv) {
     assert(ui.row == 0 && ui_input(&ui, KEY_CROSS) == ACTION_SAVE && ui.allow_count == 1 && ui.allow[0] == 0x057e2009);
 
     ui_input(&ui, KEY_R1);
-    ui_input(&ui, KEY_UP);
+    ui.row = 6;
     ui_input(&ui, KEY_CROSS);
     assert(ui.editing && ui.edit_id == 0x045e0000);
     ui_input(&ui, KEY_LEFT);
@@ -56,18 +55,42 @@ int main(int argc, char** argv) {
     shot(&ui, argv[1], "allowed_edit");
     assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE && ui.allow[1] == 0x045e000f && !ui.editing);
     ui.row = 0;
-    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.message_is_error); /* does not fit */
-    ui.allow_count = 1;
-    ui.allow[0] = 0x045e000f;
-    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.message_is_error); /* same maker */
-    ui.allow[0] = 0x045e02fd;
-    ui.row = 2;
-    assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE);
-    ui.row = 3;
-    assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE && ui.allow_count == 3); /* Xbox and both Joy-Cons */
-    ui.row = 4;
-    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.allow_count == 3);
+    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.message_is_error); /* too far from 045e:000f */
+    ui.allow_count = 0;
+
+    /* All but the DualSense fit together, and then it is refused until one maker is gone. */
+    for (ui.row = 0; ui.row < 5; ++ui.row) assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE);
+    assert(ui.allow_count == 5 && ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.message_is_error);
     shot(&ui, argv[1], "allowed");
+    ui.row = 10;
+    assert(ui_input(&ui, KEY_CROSS) == ACTION_NONE && ui.allow_count == 5); /* built in */
+    shot(&ui, argv[1], "allowed_end");
+
+    /* From every set the app can reach, every ID can be removed, and any ID fits once the list is empty. */
+    for (unsigned set = 0; set < 64; ++set) {
+        ui.allow_count = 0;
+        for (ui.row = 0; ui.row < 6; ++ui.row)
+            if (set >> ui.row & 1) ui_input(&ui, KEY_CROSS);
+        for (ui.row = 0; ui.row < 6; ++ui.row) {
+            unsigned count = ui.allow_count;
+            Action action = ui_input(&ui, KEY_CROSS);
+            assert(action == (ui.allow_count == count ? ACTION_NONE : ACTION_SAVE));
+            if (ui.allow_count > count) ui_input(&ui, KEY_CROSS);
+            else if (ui.allow_count < count) assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE); /* back again */
+            assert(ui.allow_count == count);
+        }
+        while (ui.allow_count) {
+            for (ui.row = 0; ui.row < 6; ++ui.row) {
+                unsigned count = ui.allow_count;
+                ui_input(&ui, KEY_CROSS);
+                if (ui.allow_count > count) ui_input(&ui, KEY_CROSS);
+            }
+        }
+        for (ui.row = 0; ui.row < 6; ++ui.row) assert(ui_input(&ui, KEY_CROSS) == ACTION_SAVE && ui_input(&ui, KEY_CROSS) == ACTION_SAVE);
+    }
+
+    ui.allow[0] = 0x045e02fd;
+    ui.allow_count = 1;
     ui_input(&ui, KEY_R1);
     ui.pad = (PadState){KEY_CROSS | KEY_UP, 200, 60, 128, 128, 140, 255, 1};
     shot(&ui, argv[1], "test");

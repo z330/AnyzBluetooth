@@ -73,6 +73,7 @@ static void load_allow(Ui* ui) {
 
     text[size > 0 ? size : 0] = 0;
     ui->allow_count = 0;
+    if (!size) return; /* An empty file is a choice: nothing is allowed. */
 
     for (char* line = strtok(text, "\r\n"); line && ui->allow_count < MAX_ALLOW; line = strtok(0, "\r\n")) {
         unsigned vendor, product;
@@ -87,7 +88,7 @@ static void load_allow(Ui* ui) {
 }
 
 static void save_allow(Ui* ui) {
-    char text[64] = "";
+    char text[16 * MAX_ALLOW] = "";
 
     for (unsigned i = 0; i < ui->allow_count; ++i)
         snprintf(text + strlen(text), sizeof(text) - strlen(text), "%04x:%04x\n", ui->allow[i] >> 16, ui->allow[i] & 0xffff);
@@ -114,7 +115,8 @@ static int leave_sandbox(void) {
 
     snprintf(text, sizeof(text), "version=" APP_VERSION "\nsandbox=%ld\n", rc);
 
-    return rc ? -1 : write_file(ANYZBT_DIR "/app.txt", text);
+    /* Only the result counts: some setups let apps write to /data without asking. */
+    return write_file(ANYZBT_DIR "/app.txt", text);
 }
 
 /* ---- Payload ---- */

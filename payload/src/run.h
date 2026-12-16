@@ -43,9 +43,9 @@ static int edit_allowlist(void* thread, struct EditArgs* args) {
         return 0;
 
     for (u32 i = 0; i < r->count; ++i) {
-        u32 expected = r->restore ? r->edits[i].replacement : r->edits[i].original;
+        u64 expected = r->restore ? r->edits[i].replacement : r->edits[i].original;
 
-        if (*(volatile u32*)(base + r->edits[i].offset) != expected) {
+        if (peek(base + r->edits[i].offset, r->edits[i].size) != expected) {
             r->detail = 0x1000 + (int)i;
             return 22;
         }
@@ -58,7 +58,7 @@ static int edit_allowlist(void* thread, struct EditArgs* args) {
 
     __asm__ volatile("mov %0, %%cr0" ::"r"(writable) : "memory");
     for (u32 i = 0; i < r->count; ++i)
-        *(volatile u32*)(base + r->edits[i].offset) = r->restore ? r->edits[i].original : r->edits[i].replacement;
+        poke(base + r->edits[i].offset, r->edits[i].size, r->restore ? r->edits[i].original : r->edits[i].replacement);
     __asm__ volatile("mov %0, %%cr0; pushq %1; popfq" ::"r"(cr0), "r"(flags) : "memory", "cc");
     r->applied = !r->restore;
 
@@ -498,6 +498,8 @@ static u32 load_ids(long log, u32* ids, IdPlan* plan) {
     if (fd >= 0) call3(6, fd, 0, 0);
     u32 count = length > 0 ? parse_ids(text, (u64)length, ids, MAX_IDS) : 0;
 
+    /* An empty file is a choice: nothing is allowed. A missing one means the default. */
+    if (length >= 0 && fd >= 0 && !count) return 0;
     int rc = plan_ids(ids, count, plan);
 
     if (!rc) return count;
@@ -582,7 +584,7 @@ static int native_run(void) {
         goto done;
     }
 
-    long rc = call3(11, (long)edit_allowlist, (long)&edit, 0);
+    long rc = id_count ? call3(11, (long)edit_allowlist, (long)&edit, 0) : 0;
 
     record(log, "edit_allowlist", rc);
     record(log, "edit_detail", edit.detail);
@@ -601,7 +603,7 @@ static int native_run(void) {
         if (!rc) registered |= 1 << i;
     }
 
-    if (!registered) {
+    if (id_count && !registered) {
         result = 8;
         goto done;
     }

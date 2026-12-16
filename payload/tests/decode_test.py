@@ -55,15 +55,19 @@ int main(void) {
     /* Settings. */
     u32 ids[MAX_IDS];
     IdPlan plan;
-    const char* t = "# pads\n045e:02fd\n  bad\n057E:2007 # right\n057e:2006\n1234:5678\n";
-    assert(parse_ids(t, strlen(t), ids, MAX_IDS) == 3 && !plan_ids(ids, 3, &plan));
-    assert(plan.a == xbox && plan.b == L && plan.b_pair);
+    const char* t = "# pads\n045e:02fd\n  bad\n057E:2007 # right\n057e:2006\n057e:2009\n045e:02e0\n";
+    assert(parse_ids(t, strlen(t), ids, MAX_IDS) == 5 && !plan_ids(ids, 5, &plan));
+    for (int i = 0; i < 5; ++i) assert(plan_accepts(&plan, ids[i]));
+    assert(plan.a_vendor && plan.b_vendor && !plan_accepts(&plan, 0x054c09cc) && !plan_accepts(&plan, 0x057e1fff));
     assert(parse_ids("045e:02fd", 9, ids, 2) == 1 && ids[0] == xbox);
     assert(parse_ids("045e:02fd1", 10, ids, 2) == 0 && parse_ids("45e:02fd", 8, ids, 2) == 0 && parse_ids("", 0, ids, 2) == 0);
-    assert(!plan_ids((u32[]){L, R}, 2, &plan) && !plan.a && plan.b == L && plan.b_pair);
-    assert(!plan_ids((u32[]){pro, xbox}, 2, &plan) && plan.a && plan.b && plan.a != plan.b && !plan.b_pair);
-    assert(plan_ids((u32[]){0x045e02fd, 0x045e02e0}, 2, &plan) == -4 && plan_ids((u32[]){L, R, pro}, 3, &plan) == -4);
-    assert(plan_ids((u32[]){L, pro, xbox}, 3, &plan) == -4 && plan_ids((u32[]){xbox, xbox}, 2, &plan) == -4);
+    assert(!plan_ids((u32[]){xbox}, 1, &plan) && plan.a_vendor && !plan.b_vendor && !plan_accepts(&plan, 0x045e02e0));
+    assert(!plan_ids((u32[]){xbox, R, L}, 3, &plan) && !plan.a_family && plan.b_count == 2);
+    assert(!plan_ids((u32[]){0x045e02fd, 0x045e02e0}, 2, &plan) && !plan.a_vendor && plan.b_count == 0x1e);
+    assert(!plan_ids((u32[]){L, pro, 0x054c0ce6, 0x054c0c01}, 4, &plan) && plan.a_family && plan_accepts(&plan, 0x054c0ce6));
+    assert(plan_ids((u32[]){L, xbox, 0x054c0ce6}, 3, &plan) == -4 && plan_ids((u32[]){xbox, 0x045e0b12}, 2, &plan) == -4);
+    assert(plan_ids((u32[]){xbox, xbox}, 2, &plan) == -4 && plan_ids(ids, 0, &plan) == -1);
+    assert(plan_ids((u32[]){0x054c09c0, 0x054c09cf}, 2, &plan) == -4); /* would catch the DualShock 4 */
     assert(plan_ids((u32[]){0x054c09cc}, 1, &plan) == -3 && plan_ids((u32[]){0x045e0000}, 1, &plan) == -2);
 }''', 'decode.c', 'ids.c', 'xbox.c', 'dualsense.c')
 print('Controller decoding and settings passed')

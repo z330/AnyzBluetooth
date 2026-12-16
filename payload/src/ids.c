@@ -38,38 +38,67 @@ int is_dualshock4(uint32_t id) {
     return id == 0x054c05c4 || id == 0x054c09cc;
 }
 
+int plan_accepts(const IdPlan* plan, uint32_t id) {
+    uint32_t vendor = id >> 16, product = id & 0xffff;
+
+    if (!vendor) return 0;
+    /* The kernel never tries entry B once the maker matches entry A. */
+    if (vendor == plan->a_vendor) return plan->a_family ? product >> 8 == plan->a_product >> 8 : product == plan->a_product;
+    return vendor == plan->b_vendor && product >= plan->b_first && product - plan->b_first < plan->b_count;
+}
+
 int plan_ids(const uint32_t* ids, unsigned count, IdPlan* plan) {
+    uint16_t makers[2] = {0, 0}, low[2] = {0xffff, 0xffff}, high[2] = {0, 0};
+    unsigned total[2] = {0, 0};
+
     if (!count || count > MAX_IDS) return -1;
 
     for (unsigned i = 0; i < count; ++i) {
-        if (!(ids[i] >> 16) || !(ids[i] & 0xffff)) return -2;
+        uint16_t vendor = (uint16_t)(ids[i] >> 16), product = (uint16_t)ids[i];
+
+        if (!vendor || !product) return -2;
         if (is_dualshock4(ids[i])) return -3;
         for (unsigned k = 0; k < i; ++k)
             if (ids[k] == ids[i]) return -4;
+        unsigned m = !makers[0] || makers[0] == vendor ? 0 : 1;
+
+        if (makers[m] && makers[m] != vendor) return -4;
+        makers[m] = vendor;
+        if (product < low[m]) low[m] = product;
+        if (product > high[m]) high[m] = product;
+        ++total[m];
     }
 
-    if (count == 1) {
-        *plan = (IdPlan){ids[0], 0, 0};
-        return 0;
-    }
+    /* First look for a plan where entry A accepts exactly one ID, then allow a whole family. */
+    for (unsigned family = 0; family < 2; ++family) {
+        for (unsigned a = 0; a < 3; ++a) { /* 2: entry A is not used. */
+            unsigned b = a == 0 ? 1 : 0;
 
-    /* Put each ID in entry A in turn and see whether entry B can hold the rest. */
-    for (unsigned a = 0; a <= count; ++a) {
-        uint32_t low = 0xffffffffu, high = 0;
-        unsigned rest = 0;
+            if (a == 1 && !makers[1]) continue;
+            if (a == 2 && makers[1]) continue;
+            if (a < 2 && (family ? low[a] >> 8 != high[a] >> 8 : total[a] != 1)) continue;
+            int use_b = a == 2 || makers[b];
 
-        for (unsigned i = 0; i < count; ++i) {
-            if (i == a) continue;
-            if (ids[i] < low) low = ids[i];
-            if (ids[i] > high) high = ids[i];
-            ++rest;
+            if (use_b && high[b] - low[b] > 126) continue;
+            IdPlan next = {0, 0, 0, 0, 0, 0};
+
+            if (a < 2) {
+                next.a_vendor = makers[a];
+                next.a_product = low[a];
+                next.a_family = (uint8_t)family;
+            }
+
+            if (use_b) {
+                next.b_vendor = makers[b];
+                next.b_first = low[b];
+                next.b_count = (uint8_t)(high[b] - low[b] + 1);
+            }
+
+            /* The console's own controller must keep its normal handling. */
+            if (plan_accepts(&next, 0x054c05c4) || plan_accepts(&next, 0x054c09cc)) continue;
+            *plan = next;
+            return 0;
         }
-
-        if (rest > 2 || high - low > 1 || low >> 16 != high >> 16) continue;
-        /* A match on A's vendor never reaches B, so the two must differ. */
-        if (a < count && ids[a] >> 16 == low >> 16) continue;
-        *plan = (IdPlan){a < count ? ids[a] : 0, low, rest == 2};
-        return 0;
     }
 
     return -4;

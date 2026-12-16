@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../payload/src/anyzbt.h"
 #include "font.h"
 
 #define RGB(r, g, b) (0x80000000u | (uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
@@ -23,6 +24,17 @@ static const struct {
                {0x057e2006, "Joy-Con (left)"}, {0x057e2007, "Joy-Con (right)"},
                {0x057e2009, "Switch Pro Controller"}, {0x054c0ce6, "DualSense"}};
 #define PRESETS ((int)(sizeof(presets) / sizeof(*presets)))
+
+/* What the PS4 accepts by itself. */
+static const struct {
+    uint32_t id;
+    const char* name;
+} builtin[] = {{0x054c05c4, "DualShock 4"}, {0x054c09cc, "DualShock 4 (second version)"}, {0x044f1000, "Thrustmaster"},
+               {0x06f8e051, "Hercules / Guillemot"}, {0x06f8e052, "Hercules / Guillemot"}};
+#define BUILTINS ((int)(sizeof(builtin) / sizeof(*builtin)))
+#define ENTER_ROW PRESETS
+#define ALLOW_ROWS (PRESETS + 1 + BUILTINS)
+#define ROWS_SHOWN 7
 
 /* ---- Status file ---- */
 
@@ -52,7 +64,9 @@ void status_parse(const char* text, Status* status) {
         if (!strcmp(line, "state")) {
             status->running = !strcmp(value, "running");
             status->failed = !strcmp(value, "failed");
-        } else if (!strcmp(line, "firmware"))
+        } else if (!strcmp(line, "version"))
+            status->outdated = strcmp(value, ANYZBT_VERSION) != 0;
+        else if (!strcmp(line, "firmware"))
             status->firmware = (uint32_t)strtoul(value, 0, 16);
         else if (!strcmp(line, "recording")) {
             status->recording = 1;
@@ -87,9 +101,8 @@ void status_parse(const char* text, Status* status) {
 static const char* id_name(uint32_t id) {
     for (int i = 0; i < PRESETS; ++i)
         if (presets[i].id == id) return presets[i].name;
-    if (id == 0x054c05c4 || id == 0x054c09cc) return "DualShock 4";
-    if (id == 0x044f1000) return "Thrustmaster";
-    if (id == 0x06f8e051 || id == 0x06f8e052) return "Hercules / Guillemot";
+    for (int i = 0; i < BUILTINS; ++i)
+        if (builtin[i].id == id) return builtin[i].name;
     if (id >> 16 == 0x045e) return "Microsoft device";
     if (id >> 16 == 0x054c) return "Sony device";
     if (id >> 16 == 0x057e) return "Nintendo device";
@@ -107,11 +120,6 @@ static Action toggle(Ui* ui, uint32_t id) {
     int at = allowed_at(ui, id);
 
     if (at >= 0) {
-        if (ui->allow_count == 1) {
-            ui_message(ui, 1, "Keep at least one ID. Allow another one first.");
-            return ACTION_NONE;
-        }
-
         for (unsigned i = (unsigned)at; i + 1 < ui->allow_count; ++i) ui->allow[i] = ui->allow[i + 1];
         --ui->allow_count;
         snprintf(text, sizeof(text), "%04x:%04x is blocked again.", id >> 16, id & 0xffff);
@@ -130,7 +138,7 @@ static Action toggle(Ui* ui, uint32_t id) {
     }
 
     if (ui->allow_count == MAX_ALLOW) {
-        ui_message(ui, 1, "Three IDs is the most that fit at once. Block one first.");
+        ui_message(ui, 1, "Eight IDs is the most. Block one first.");
         return ACTION_NONE;
     }
 
@@ -141,7 +149,19 @@ static Action toggle(Ui* ui, uint32_t id) {
     wanted[ui->allow_count] = id;
 
     if (plan_ids(wanted, ui->allow_count + 1, &plan)) {
-        ui_message(ui, 1, "That does not fit with the IDs already allowed. Block one first.");
+        uint32_t other = 0;
+        int same = 0;
+
+        for (unsigned i = 0; i < ui->allow_count; ++i) {
+            if (ui->allow[i] >> 16 == id >> 16) same = 1;
+            if (ui->allow[i] >> 16 != ui->allow[0] >> 16) other = ui->allow[i] >> 16;
+        }
+
+        if (other && !same)
+            snprintf(text, sizeof(text), "Two makers fit at once. First block every %04x ID, or every %04x ID.", ui->allow[0] >> 16, other);
+        else
+            snprintf(text, sizeof(text), "That ID is too far from the other %04x IDs to share with them. Block those first.", id >> 16);
+        ui_message(ui, 1, text);
         return ACTION_NONE;
     }
 
@@ -163,7 +183,7 @@ static int row_count(const Ui* ui) {
     switch (ui->tab) {
         case TAB_HOME: return 2;
         case TAB_DEVICES: return (int)ui->status.device_count;
-        case TAB_ALLOW: return PRESETS + 1;
+        case TAB_ALLOW: return ALLOW_ROWS;
         default: return 0;
     }
 }
@@ -216,6 +236,12 @@ Action ui_input(Ui* ui, uint32_t pressed) {
 
     if (ui->tab == TAB_ALLOW) {
         if (ui->row < PRESETS) return toggle(ui, presets[ui->row].id);
+
+        if (ui->row > ENTER_ROW) {
+            ui_message(ui, 0, "Built into the PS4. It needs no help from AnyzBluetooth.");
+            return ACTION_NONE;
+        }
+
         ui->editing = 1;
         ui->digit = 0;
         if (!ui->edit_id) ui->edit_id = 0x045e0000;
@@ -314,7 +340,8 @@ static void draw_home(const Ui* ui, uint32_t* p) {
     fill(p, 112, 300, 22, 50, color);
     draw_text(p, &font_bold, 160, 278, WHITE, s->running ? "AnyzBluetooth is running" : s->failed ? "AnyzBluetooth could not start" : "AnyzBluetooth is off");
     draw_text(p, &font_text, 160, 328, MUTED,
-              s->running  ? "Allowed controllers can connect until the PS4 is fully restarted."
+              s->running && s->outdated ? "An older version is running. Press Stop, then Start, to use this one."
+              : s->running ? "Allowed controllers can connect until the PS4 is fully restarted."
               : s->failed ? "Details are in /data/anyzbt/log.txt. Restarting the PS4 always undoes every change."
                           : "Turn on BinLoader Server in GoldHEN, then press Start.");
 
@@ -349,7 +376,7 @@ static void draw_home(const Ui* ui, uint32_t* p) {
         y += 60;
     }
 
-    char allow[64] = "Allowed: ";
+    char allow[160] = "Allowed: ";
 
     for (unsigned i = 0; i < ui->allow_count; ++i) {
         id_text(id, sizeof(id), ui->allow[i]);
@@ -357,8 +384,17 @@ static void draw_home(const Ui* ui, uint32_t* p) {
         strcat(allow, id);
     }
 
+    if (!ui->allow_count) strcat(allow, "only what the PS4 accepts by itself");
     draw_text(p, &font_text, 80, y + 20, MUTED, allow);
     draw_text(p, &font_text, 80, y + 60, MUTED, "In a game, pick the user who started it when the PS4 asks who is using the controller.");
+}
+
+/* Whether the PS4 accepts a built-in ID now. The payload borrows the two third-party entries. */
+static int builtin_works(const Ui* ui, uint32_t id) {
+    IdPlan plan;
+
+    if (is_dualshock4(id) || !ui->status.running || plan_ids(ui->status.allow, ui->status.allow_count, &plan)) return 1;
+    return id >> 16 == 0x044f ? !plan.a_vendor : !plan.b_vendor;
 }
 
 static void draw_devices(const Ui* ui, uint32_t* p) {
@@ -378,7 +414,11 @@ static void draw_devices(const Ui* ui, uint32_t* p) {
 
     for (int i = first; i < (int)s->device_count && i < first + 8; ++i) {
         const Device* d = &s->devices[i];
-        int allowed = is_dualshock4(d->id) || allowed_at(ui, d->id) >= 0;
+        int allowed = allowed_at(ui, d->id) >= 0;
+
+        for (int b = 0; b < BUILTINS; ++b)
+            if (builtin[b].id == d->id) allowed |= builtin_works(ui, d->id);
+
 
         if (d->present)
             snprintf(text, sizeof(text), "%s   here now", d->address);
@@ -388,44 +428,63 @@ static void draw_devices(const Ui* ui, uint32_t* p) {
     }
 }
 
-static void draw_allow(const Ui* ui, uint32_t* p) {
+static void draw_enter_row(const Ui* ui, uint32_t* p, int y, int selected) {
     char text[16];
 
-    draw_text(p, &font_text, 80, 240, MUTED, "One ID, plus one from another maker. Both Joy-Cons count as one. The choice is remembered.");
+    panel(p, 80, y, 1760, 78, selected ? PANEL_ON : PANEL);
+    if (selected) fill(p, 80, y + 14, 6, 50, BLUE);
 
-    for (int i = 0; i < PRESETS; ++i) {
-        int on = allowed_at(ui, presets[i].id) >= 0;
-
-        device_row(p, 290 + i * 82, i == ui->row && !ui->editing, presets[i].id, presets[i].name,
-                   presets[i].id == 0x045e02fd ? "Tested" : "Not tested yet", on ? GREEN : RED, on ? "Allowed" : "Blocked");
-    }
-
-    int y = 290 + PRESETS * 82;
-
-    panel(p, 80, y, 1760, 78, ui->row == PRESETS ? PANEL_ON : PANEL);
-    if (ui->row == PRESETS) fill(p, 80, y + 14, 6, 50, BLUE);
-
-    if (!ui->editing) {
-        int x = draw_text(p, &font_text, 112, y + 20, WHITE, "Enter another ID...") + 60;
-
-        for (unsigned i = 0; i < ui->allow_count; ++i) {
-            int listed = 0;
-
-            for (int k = 0; k < PRESETS; ++k) listed |= presets[k].id == ui->allow[i];
-            if (listed) continue;
-            id_text(text, sizeof(text), ui->allow[i]);
-            x = draw_text(p, &font_mono, x, y + 20, GREEN, text) + 40;
-        }
-    } else {
+    if (ui->editing) {
         id_text(text, sizeof(text), ui->edit_id);
         int at = ui->digit + (ui->digit > 3), w = font_mono.glyphs[0].advance;
 
         fill(p, 112 + at * w - 1, y + 12, w + 2, 54, BLUE);
         draw_text(p, &font_mono, 112, y + 20, WHITE, text);
         draw_text(p, &font_small, 400, y + 24, MUTED, "Up/Down change   Left/Right move   X allow or block   O cancel");
+        return;
     }
 
-    draw_text(p, &font_small, 80, 914, MUTED, "While AnyzBluetooth is off, the PS4 itself allows only DualShock 4, 044f:1000 and 06f8:e051-e052.");
+    int x = draw_text(p, &font_text, 112, y + 20, WHITE, "Enter another ID...") + 60;
+
+    for (unsigned i = 0; i < ui->allow_count; ++i) {
+        int listed = 0;
+
+        for (int k = 0; k < PRESETS; ++k) listed |= presets[k].id == ui->allow[i];
+        if (listed) continue;
+        id_text(text, sizeof(text), ui->allow[i]);
+        x = draw_text(p, &font_mono, x, y + 20, GREEN, text) + 40;
+    }
+}
+
+static void draw_allow(const Ui* ui, uint32_t* p) {
+    char text[80];
+    int first = ui->row - ROWS_SHOWN / 2;
+
+    if (first > ALLOW_ROWS - ROWS_SHOWN) first = ALLOW_ROWS - ROWS_SHOWN;
+    if (first < 0) first = 0;
+    draw_text(p, &font_text, 80, 240, MUTED, "Controllers from two makers fit at once. The choice is remembered.");
+
+    for (int row = first; row < first + ROWS_SHOWN; ++row) {
+        int y = 296 + (row - first) * 84, selected = row == ui->row;
+
+        if (row == ENTER_ROW)
+            draw_enter_row(ui, p, y, selected);
+        else if (row < PRESETS) {
+            uint32_t id = presets[row].id;
+            int on = allowed_at(ui, id) >= 0;
+
+            device_row(p, y, selected, id, presets[row].name, id == 0x045e02fd ? "Tested" : id == 0x057e2006 ? "Connects" : "Not tested yet",
+                       on ? GREEN : RED, on ? "Allowed" : "Blocked");
+        } else {
+            int b = row - ENTER_ROW - 1, works = builtin_works(ui, builtin[b].id);
+
+            device_row(p, y, selected, builtin[b].id, builtin[b].name, "Built into the PS4", works ? GREEN : AMBER,
+                       works ? "Allowed" : "Paused while running");
+        }
+    }
+
+    snprintf(text, sizeof(text), "%d of %d   Up / Down for more", ui->row + 1, ALLOW_ROWS);
+    draw_text(p, &font_small, 80, 900, MUTED, text);
 }
 
 static void stick(uint32_t* p, int x, int y, const char* name, uint8_t sx, uint8_t sy, int down) {

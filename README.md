@@ -7,8 +7,8 @@ by Z330. Lets a jailbroken PS4 use Bluetooth controllers it normally refuses.
 - `app/` is the companion app (PKG): start and stop the payload, see Bluetooth IDs, allow or block
   them, and test buttons.
 
-**Status: the app and this payload have not been run on a console yet.** The single-controller plugin
-they grew from works with an Xbox One S controller on firmware 10.01.
+**Status:** version 1.1 of the payload ran on firmware 10.01 and connected a left Joy-Con. The changes since
+then, including allowing several IDs per maker, have only been tested off the console.
 
 ## Install and use
 
@@ -43,9 +43,10 @@ writes Bluetooth addresses to it.
 
 ## Limits
 
-- One ID plus one from another maker. The second may be two neighbouring IDs, so an Xbox pad and both
-  Joy-Cons fit together. The PS4 has two built-in third-party entries
-  (`044f:1000` and `06f8:e051-e052`), and the payload borrows them while it runs.
+- Two makers at once, up to eight IDs. The PS4 has two built-in third-party entries (`044f:1000` and
+  `06f8:e051-e052`). The payload borrows them while it runs, so those controllers pause if both are used.
+  One entry takes a single product or all with the same upper byte; the other takes a run of up to 127.
+  Products in between also pass the PS4's check, but are not registered.
 - The device list works on firmware 10.01 only. On other firmware the payload checks what it is about
   to change and refuses to start if anything looks different.
 - Controllers only. No headsets, keyboards or Bluetooth LE devices.
