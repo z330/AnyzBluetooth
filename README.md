@@ -67,8 +67,3 @@ in `OO_PS4_TOOLCHAIN`. Its PkgTool needs OpenSSL 1.1.
     make -C payload && make -C app
     for t in payload/tests/*_test.py; do python3 "$t"; done
     cc app/host/ui_test.c app/src/ui.c -o ui_test && ./ui_test .
-
-## Credit
-
-Based on and inspired by [Diramix/DualSense-PS4](https://github.com/Diramix/DualSense-PS4), which has
-no stated licence. Ask its author before publishing this code or the PKG.

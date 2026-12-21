@@ -562,6 +562,4 @@ void ui_draw(const Ui* ui, uint32_t* p) {
     if (ui->tab == TAB_TEST) draw_test(ui, p);
     if (ui->message[0]) draw_text(p, &font_text, 80, 958, ui->message_is_error ? RED : GREEN, ui->message);
     draw_text(p, &font_small, 80, 1014, MUTED, ui->tab == TAB_TEST ? "L1 / R1  change tab" : "L1 / R1  change tab      Up / Down  choose      X  select");
-    const char* credit = "Inspired by DualSense-PS4 by Diramix";
-    draw_text(p, &font_small, 1840 - text_width(&font_small, credit), 1014, MUTED, credit);
 }
